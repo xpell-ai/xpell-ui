@@ -5872,6 +5872,44 @@ assert.equal(typeof registerXVMViewSupport, "function");
 
 {
   const client = new XVMClient({
+    _app_id: "nested-content-app",
+    _env: "default",
+    _wormhole_url: "ws://test",
+    _allow_edit: true,
+    _edit: false
+  });
+  const view = {
+    _type: "view",
+    _id: "nested-content",
+    _title: "Catalog",
+    _children: [
+      { _type: "xhtml", _html_tag: "header", _children: [{ _type: "label", _text: "Catalog" }] },
+      {
+        _type: "xhtml",
+        _html_tag: "main",
+        _children: [{ _type: "view", _children: [{ _type: "label", _text: "Menu is available" }] }]
+      }
+    ]
+  };
+  const saved = structuredClone(view);
+  const emptyAction = item => item._id === "nested-content-empty-primary-action";
+
+  assert.equal(client.is_edit_mode_enabled(), false);
+  const populated = client._runtime_view_for_render(view._id, view);
+  assert.equal(collectTexts(populated).includes("Menu is available"), true);
+  assert.equal(Boolean(findView(populated, emptyAction)), false, "nested runtime content needs no empty-state action");
+  assert.deepEqual(view, saved, "runtime projection must preserve persisted view JSON");
+
+  client._set_app_scope("nested-content-app", "default", true);
+  client._flows.set("create_item", { _id: "create_item" });
+  assert.equal(client.is_edit_mode_enabled(), true);
+  const empty = client._runtime_view_for_render(view._id, { ...view, _children: [view._children[0]] });
+  assert.equal(findView(empty, emptyAction)._flow, "create_item", "title-only layout still needs the editor empty state");
+  assert.equal(collectTexts(empty).includes("Nothing here yet"), true);
+}
+
+{
+  const client = new XVMClient({
     _app_id: "shopping-list-app",
     _env: "default",
     _wormhole_url: "ws://test",
@@ -13558,6 +13596,104 @@ function resetThemeState() {
     assert.equal(XUI.getObject("toolbar-title")._text, "Toolbar");
   } finally {
     console.error = originalConsoleError;
+  }
+}
+
+for (const { changed, version } of [
+  { changed: true, version: 7 },
+  { changed: false, version: 7 },
+  { changed: true, version: 8 },
+  { changed: false, version: 8 }
+]) {
+  storage.clear();
+  XVM.resetAppRuntime();
+  document.body.replaceChildren();
+
+  const viewId = "hydration-main";
+  const siblingId = "hydration-other";
+  const app = {
+    _app_id: "hydration-test",
+    _env: "default",
+    _meta: { _version: version, _entry_view_id: viewId },
+    _config: { _start: { _view_id: viewId } }
+  };
+  // Older stored views can omit the root ID.
+  const cached = {
+    _type: "view",
+    _children: [
+      { _type: "input", _id: "hydration-input", placeholder: "Cached prompt" },
+      { _type: "label", _id: "hydration-label", _text: "Cached label" }
+    ]
+  };
+  const incoming = {
+    _children: [
+      { placeholder: changed ? "Server prompt" : "Cached prompt", _id: "hydration-input", _type: "input" },
+      { _text: changed ? "Server label" : "Cached label", _id: "hydration-label", _type: "label" }
+    ],
+    _type: "view"
+  };
+  const renders = [];
+  const disposed = [];
+  const client = new XVMClient({
+    _app_id: app._app_id,
+    _env: app._env,
+    _wormhole_url: "ws://test",
+    onViewRendered(id) {
+      renders.push(XUI.getObject(id));
+      if (renders.length !== 1) return;
+      for (const object of [renders[0], ...renders[0]._children]) {
+        const dispose = object.dispose.bind(object);
+        object.dispose = () => {
+          disposed.push(object._id);
+          return dispose();
+        };
+      }
+    }
+  });
+  client._ensure_connected = () => {};
+  client._wait_for_wormhole_open = async () => {};
+  client._sync_runtime_skills = async () => {};
+  client._send_cmd = async (op, params) => {
+    if (op === "get-app") return { _app: app, _view_ids: [viewId, siblingId] };
+    if (op === "get-view") {
+      return {
+        _version: version,
+        _view: params._view_id === viewId ? incoming : { _type: "view", _id: siblingId }
+      };
+    }
+    assert.equal(op, "subscribe");
+  };
+  XDB.saveObject(client._cache_key_app, {
+    _app: { ...app, _meta: { ...app._meta, _version: 7 } },
+    _view_ids: [viewId, siblingId]
+  });
+  XDB.saveString(client._cache_key_version, "7");
+  XDB.saveObject(client._cache_key_view(viewId), cached);
+
+  try {
+    await client.bootstrap();
+    await flushAsync();
+    assert.equal(renders.length, 2);
+    assert.equal(renders[0] !== renders[1], changed, `instance replacement follows content at revision ${version}`);
+    assert.deepEqual(disposed.sort(), changed ? ["hydration-input", "hydration-label", viewId] : []);
+    assert.equal(XUI.getObject("hydration-input").dom.getAttribute("placeholder"), incoming._children[0].placeholder);
+    assert.equal(XUI.getObject("hydration-label")._text, incoming._children[1]._text);
+    assert.equal(renders[1]._mounted, true);
+    assert.deepEqual(XDB.getObject(client._cache_key_view(viewId)), incoming);
+    assert.equal(XDB.getString(client._cache_key_version), String(version));
+
+    const push = { _app_id: app._app_id, _env: app._env, _view_id: viewId, _version: version, _view: cached };
+    assert.equal((await client._handle_xvm_update_payload(push, "xvm:update"))._reason, "stale version");
+    assert.equal((await client._handle_xvm_update_payload({
+      ...push, _env: "other", _version: version + 1
+    }, "xvm:update"))._reason, "scope mismatch");
+    assert.equal(client.get_view(viewId), incoming);
+
+    await client.render_view(siblingId);
+    XVM.back({ region: "main" });
+    assert.equal(XVM.getCurrentView(), renders[1], "back navigation restores the hydrated instance");
+  } finally {
+    XVM.resetAppRuntime();
   }
 }
 

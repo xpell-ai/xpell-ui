@@ -984,15 +984,16 @@ export class XVMClient {
     const title_key = this._runtime_text_key(title);
     if (!title_key) return false;
 
-    const meaningful = children.filter((child) => {
+    const meaningful = children.some((child) => {
       if (!is_obj(child)) return false;
       const type = this._runtime_text_key(child._type);
       if (["button", "input", "text", "password", "textarea", "select", "table", "list"].includes(type)) return true;
       const text = this._runtime_text_key(child._text);
-      return text && text !== title_key;
+      if (text && text !== title_key) return true;
+      return Array.isArray(child._children) && !this._runtime_children_need_empty_state(child._children, title);
     });
 
-    return meaningful.length === 0;
+    return !meaningful;
   }
 
   _runtime_empty_state_children(view_id: string, view: Record<string, any>, existing_children: any[]) {
@@ -1605,6 +1606,12 @@ export class XVMClient {
 
     const next_version = Number.isFinite(out._version) ? Number(out._version) : this._current_version;
     this._bump_version_if_newer(next_version, source);
+
+    const cached_view = this._views_cache.get(view_id);
+    if (cached_view && XUI.getObject(view_id) &&
+        stable_json_stringify(cached_view) !== stable_json_stringify(out._view)) {
+      this._remove_runtime_view_subtree(view_id);
+    }
 
     this._views_cache.set(view_id, out._view);
     this._emit_view_cache_updated(view_id);

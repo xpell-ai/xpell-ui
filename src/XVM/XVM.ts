@@ -814,6 +814,22 @@ class _XVM extends XModule {
       if (this._active[cid] === viewId) this.clearActive(cid);
     });
 
+    const view = XUI.getObject(viewId);
+    if (view) {
+      // Disposal detaches children from the live array. Remove registered descendants
+      // first so disposing one child cannot skip the next sibling.
+      const removeDescendants = (obj: typeof view) => {
+        for (const child of [...(obj._children ?? [])]) {
+          const id = child?._id;
+          if (!id) continue;
+          const registered_child = XUI.getObject(id);
+          if (registered_child !== child) continue;
+          removeDescendants(registered_child);
+          XUI.remove(id);
+        }
+      };
+      removeDescendants(view);
+    }
     XUI.remove(viewId);
     this.log("Removed view:", viewId);
   }
