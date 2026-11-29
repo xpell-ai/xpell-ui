@@ -127,6 +127,32 @@ const stable_json_stringify = (value: any): string => {
 };
 
 
+async function prepare_server_view_update(client: XVMClient, view_id: string, source: string) {
+  const out = (await client._send_cmd("get-view", { _app_id: client._app_id, _env: client._env, _view_id: view_id })) as ServerGetViewRes;
+  if (!is_obj(out) || !is_obj(out._view)) {
+    throw new Error(`Invalid ${source} response for '${view_id}'`);
+  }
+
+  return () => {
+    const next_version = Number.isFinite(out._version) ? Number(out._version) : client._current_version;
+    client._bump_version_if_newer(next_version, source);
+
+    const cached_view = client._views_cache.get(view_id);
+    if (cached_view && XUI.getObject(view_id) &&
+        stable_json_stringify(cached_view) !== stable_json_stringify(out._view)) {
+      client._remove_runtime_view_subtree(view_id);
+    }
+
+    client._views_cache.set(view_id, out._view);
+    client._emit_view_cache_updated(view_id);
+    client._known_view_ids.add(view_id);
+    client._persist_cached_view(view_id, out._view);
+    client._sync_cache_state();
+    client._app_needs_refresh = true;
+    client._log_view_payload(view_id, out._view, source);
+  };
+}
+
 export class XVMClient {
   _app_id: string;
   _env: string;
@@ -1599,27 +1625,8 @@ export class XVMClient {
   }
 
   async _fetch_view_from_server(view_id: string, source: string) {
-    const out = (await this._send_cmd("get-view", { _app_id: this._app_id, _env: this._env, _view_id: view_id })) as ServerGetViewRes;
-    if (!is_obj(out) || !is_obj(out._view)) {
-      throw new Error(`Invalid ${source} response for '${view_id}'`);
-    }
-
-    const next_version = Number.isFinite(out._version) ? Number(out._version) : this._current_version;
-    this._bump_version_if_newer(next_version, source);
-
-    const cached_view = this._views_cache.get(view_id);
-    if (cached_view && XUI.getObject(view_id) &&
-        stable_json_stringify(cached_view) !== stable_json_stringify(out._view)) {
-      this._remove_runtime_view_subtree(view_id);
-    }
-
-    this._views_cache.set(view_id, out._view);
-    this._emit_view_cache_updated(view_id);
-    this._known_view_ids.add(view_id);
-    this._persist_cached_view(view_id, out._view);
-    this._sync_cache_state();
-    this._app_needs_refresh = true;
-    this._log_view_payload(view_id, out._view, source);
+    const apply = await prepare_server_view_update(this, view_id, source);
+    apply();
   }
 
   async _hydrate_all_views_from_server(source: string) {
@@ -2076,9 +2083,16 @@ export class XVMClient {
         _count: ordered_view_ids.length,
         _entry: entry,
       });
+      const pending_view_updates: Array<() => void> = [];
       for (const view_id of ordered_view_ids) {
-        await this._fetch_view_from_server(view_id, "bootstrap-hydrate");
+        if (used_cache) {
+          // Keep the cached render and its view data usable until every fetch succeeds.
+          pending_view_updates.push(await prepare_server_view_update(this, view_id, "bootstrap-hydrate"));
+        } else {
+          await this._fetch_view_from_server(view_id, "bootstrap-hydrate");
+        }
       }
+      for (const apply of pending_view_updates) apply();
       const entry_apply = { _accepted: true };
 
       if (entry_apply._accepted || this._current_view_id !== entry) {

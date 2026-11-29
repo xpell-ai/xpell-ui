@@ -13599,6 +13599,58 @@ function resetThemeState() {
   }
 }
 
+{
+  storage.clear();
+  XVM.resetAppRuntime();
+  document.body.replaceChildren();
+  const viewId = "fallback-main";
+  const siblingId = "fallback-sibling";
+  const app = { _app_id: "fallback-fixture", _env: "default",
+    _meta: { _version: 7, _entry_view_id: viewId }, _config: { _start: { _view_id: viewId } } };
+  const cached = { _id: viewId, _type: "view",
+    _children: [{ _type: "label", _id: "fallback-title", _text: "Cached usable content" }] };
+  const incoming = { ...cached, _children: [{ ...cached._children[0], _text: "Fresh content" }] };
+  const served = [];
+  const errors = [];
+  const renders = [];
+  const client = new XVMClient({ _app_id: app._app_id, _env: app._env, _wormhole_url: "ws://test",
+    onError(error) { errors.push(error); },
+    onViewRendered(id) { renders.push(XUI.getObject(id)); }
+  });
+  client._ensure_connected = () => {};
+  client._wait_for_wormhole_open = async () => {};
+  client._sync_runtime_skills = async () => {};
+  client._send_cmd = async (op, params) => {
+    if (op === "get-app") return { _app: app, _view_ids: [viewId, siblingId] };
+    assert.equal(op, "get-view");
+    served.push(params._view_id);
+    if (params._view_id === viewId) return { _version: 7, _view: incoming };
+    throw new Error("synthetic interruption loading the second view");
+  };
+  XDB.saveObject(client._cache_key_app, { _app: app, _view_ids: [viewId, siblingId] });
+  XDB.saveString(client._cache_key_version, "7");
+  XDB.saveObject(client._cache_key_view(viewId), cached);
+  try {
+    await client.bootstrap();
+    await flushAsync();
+    assert.deepEqual(served, [viewId, siblingId]);
+    assert.deepEqual(errors.map(error => error.message), ["synthetic interruption loading the second view"]);
+    assert.equal(XVM.getCurrentView()?._id, viewId,
+      "offline bootstrap fallback must keep the rendered cached entry");
+    assert.ok(document.getElementById("fallback-title"),
+      "offline bootstrap fallback must keep the cached content in the DOM");
+    assert.equal(XUI.getObject("fallback-title")?._text, "Cached usable content");
+    assert.equal(renders.length, 1);
+    assert.equal(XUI.getObject(viewId), renders[0]);
+    assert.equal(renders[0]._mounted, true);
+    assert.deepEqual(client.get_view(viewId), cached);
+    assert.deepEqual(XDB.getObject(client._cache_key_view(viewId)), cached);
+    assert.equal(XDB.getString(client._cache_key_version), "7");
+  } finally {
+    XVM.resetAppRuntime();
+  }
+}
+
 for (const { changed, version } of [
   { changed: true, version: 7 },
   { changed: false, version: 7 },
@@ -13656,6 +13708,11 @@ for (const { changed, version } of [
   client._send_cmd = async (op, params) => {
     if (op === "get-app") return { _app: app, _view_ids: [viewId, siblingId] };
     if (op === "get-view") {
+      if (params._view_id === siblingId) {
+        assert.equal(XUI.getObject(viewId), renders[0], "keep the cached instance while later views load");
+        assert.equal(XUI.getObject("hydration-label")?._text, "Cached label");
+        assert.deepEqual(disposed, []);
+      }
       return {
         _version: version,
         _view: params._view_id === viewId ? incoming : { _type: "view", _id: siblingId }
