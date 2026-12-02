@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.0] — Unreleased candidate
+
+Includes the reviewed XVM system-app and app-refresh behavior. Uses File Service 2.1.0 in this release train.
+
 ## [2.0.8] — 2026-11-13 (unreleased candidate)
 
 - Emit the CommonJS bundle with a .cjs extension and align main/require exports, so ESM package metadata does not misclassify it.
