@@ -4551,30 +4551,61 @@ assert.equal(typeof registerXVMViewSupport, "function");
   assert.equal(rerenderedArrangeButton["aria-pressed"], "false");
 }
 
-{
-  const harness = createPickerHarness();
-  const shellPanelButton = findView(xstudioShellView, item => item._id === "xstudio-object-tree-picker-toggle");
-  const panelButtonListener = _xem.on(shellPanelButton._on.click._params.event, () => {
-    harness.module._toggle_object_picker();
-  });
+for (const { platform, shortcut, modifiers } of [
+  { platform: "Linux x86_64", shortcut: "Ctrl+Shift+C", modifiers: { ctrlKey: true, metaKey: false } },
+  { platform: "MacIntel", shortcut: "⌘⇧C", modifiers: { ctrlKey: false, metaKey: true } }
+]) {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(navigator, "platform");
+  Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
   try {
-    _xem.fire(shellPanelButton._on.click._params.event);
-    assert.equal(harness.module._object_picker_active, true);
-    assert.equal(harness.shell.classList.contains("xstudio-object-picker-active"), true);
-    assert.equal(harness.pickerButton.classList.contains("xstudio-object-picker-toggle-active"), true);
-    assert.equal(harness.panelPickerButton.classList.contains("xstudio-object-picker-toggle-active"), true);
-    assert.equal(harness.pickerButton.getAttribute("aria-pressed"), "true");
-    assert.equal(harness.panelPickerButton.getAttribute("aria-pressed"), "true");
-    assert.equal(harness.panelPickerButton.getAttribute("title"), "Select object from canvas (⌘⇧C)");
-    assert.equal(harness.panelPickerButton.getAttribute("aria-label"), "Select object from canvas (⌘⇧C)");
+    const harness = createPickerHarness();
+    const shellPanelButton = findView(xstudioShellView, item => item._id === "xstudio-object-tree-picker-toggle");
+    const eventName = shellPanelButton._on.click._params.event;
+    const panelButtonListener = _xem.on(eventName, () => harness.module._toggle_object_picker());
+    try {
+      function assertPickerState(active) {
+        assert.equal(harness.module._object_picker_active, active);
+        assert.equal(harness.shell.classList.contains("xstudio-object-picker-active"), active);
+        for (const button of [harness.pickerButton, harness.panelPickerButton]) {
+          assert.equal(button.classList.contains("xstudio-object-picker-toggle-active"), active);
+          assert.equal(button.getAttribute("aria-pressed"), String(active));
+          assert.equal(button.getAttribute("title"), `Select object from canvas (${shortcut})`);
+          assert.equal(button.getAttribute("aria-label"), `Select object from canvas (${shortcut})`);
+        }
+      }
 
-    _xem.fire(shellPanelButton._on.click._params.event);
-    assert.equal(harness.module._object_picker_active, false);
-    assert.equal(harness.pickerButton.getAttribute("aria-pressed"), "false");
-    assert.equal(harness.panelPickerButton.getAttribute("aria-pressed"), "false");
+      _xem.fire(eventName);
+      assertPickerState(true);
+      _xem.fire(eventName);
+      assertPickerState(false);
+
+      harness.module.register_shortcuts();
+      assert.equal((documentListeners.get("keydown") ?? []).length, 1);
+      harness.module.register_shortcuts();
+      assert.equal((documentListeners.get("keydown") ?? []).length, 1);
+
+      const keydown = () => makeEvent("keydown", { key: "C", shiftKey: true, ...modifiers });
+      const shortcutEvent = keydown();
+      document.dispatchEvent(shortcutEvent);
+      assert.equal(shortcutEvent.defaultPrevented, true);
+      assertPickerState(true);
+
+      document.dispatchEvent(makeEvent("keydown", { key: "Escape" }));
+      assertPickerState(false);
+
+      document.dispatchEvent(keydown());
+      assertPickerState(true);
+      harness.canvas.dispatchEvent(makeEvent("click", { target: harness.buttonText }));
+      assert.equal(_xd.get("studio:selected_object")._json_id, "primary-button");
+      assert.equal(harness.button.classList.contains("xstudio-selected-object"), true);
+      assertPickerState(false);
+    } finally {
+      _xem.remove(panelButtonListener);
+      harness.cleanup();
+    }
   } finally {
-    _xem.remove(panelButtonListener);
-    harness.cleanup();
+    if (platformDescriptor) Object.defineProperty(navigator, "platform", platformDescriptor);
+    else delete navigator.platform;
   }
 }
 
@@ -4653,33 +4684,6 @@ assert.equal(typeof registerXVMViewSupport, "function");
     assert.equal(harness.panelArrangeButton.classList.contains("xstudio-arrange-toggle-active"), true);
     assert.equal(harness.pickerButton.classList.contains("xstudio-object-picker-toggle-active"), false);
     assert.equal(harness.panelPickerButton.classList.contains("xstudio-object-picker-toggle-active"), false);
-  } finally {
-    harness.cleanup();
-  }
-}
-
-{
-  const harness = createPickerHarness();
-  try {
-    harness.module.register_shortcuts();
-    assert.equal((documentListeners.get("keydown") ?? []).length, 1);
-    harness.module.register_shortcuts();
-    assert.equal((documentListeners.get("keydown") ?? []).length, 1);
-
-    document.dispatchEvent(makeEvent("keydown", {
-      key: "C",
-      shiftKey: true,
-      metaKey: true,
-      ctrlKey: false
-    }));
-    assert.equal(harness.module._object_picker_active, true);
-    assert.equal(harness.panelPickerButton.classList.contains("xstudio-object-picker-toggle-active"), true);
-    assert.equal(harness.panelPickerButton.getAttribute("aria-pressed"), "true");
-
-    document.dispatchEvent(makeEvent("keydown", { key: "Escape" }));
-    assert.equal(harness.module._object_picker_active, false);
-    assert.equal(harness.panelPickerButton.classList.contains("xstudio-object-picker-toggle-active"), false);
-    assert.equal(harness.panelPickerButton.getAttribute("aria-pressed"), "false");
   } finally {
     harness.cleanup();
   }
