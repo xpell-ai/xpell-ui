@@ -19,7 +19,7 @@ export default defineConfig(() => {
       minify: true,
       outDir: "dist",
       rollupOptions: {
-        external: ["xpell-core","animate.css"], // keep animate.css here only if it's a peer dep + you really want it external
+        external: ["xpell-core", /^@xpell\/core(?:\/|$)/, "animate.css"],
         output: {
           exports: "named",
           codeSplitting: false,
